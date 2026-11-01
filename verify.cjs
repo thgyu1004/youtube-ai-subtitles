@@ -24,6 +24,33 @@ const context = sandbox.translationContext(metadata,contextCues,contextCues.slic
 assert.equal(context.before.length,12);
 assert.equal(context.after[0],'line 30');
 assert.equal(context.before.includes('line 15'),false);
+const captionTracks = [{vssId:'a.nl',languageCode:'nl',kind:'asr'},{vssId:'a.en',languageCode:'en',kind:'asr'},{vssId:'.en',languageCode:'en'}];
+assert.equal(sandbox.chooseCaptionTrack(captionTracks,{vssId:'a.en',languageCode:'en',kind:'asr'},0).vssId,'a.en');
+assert.equal(sandbox.chooseCaptionTrack(captionTracks,{languageCode:'en',kind:'asr'},0).vssId,'a.en');
+assert.equal(sandbox.chooseCaptionTrack(captionTracks,null,1).vssId,'a.en');
+assert.equal(sandbox.chooseCaptionTrack(captionTracks,null,99).vssId,'a.nl');
+const deletionStore = new Map([
+  ['cache:v5:video-a:en:ko:model:1',{0:'첫 자막',1:'잘못된 자막',2:'다음 자막'}],
+  ['cache:v5:video-a:ja:ko:other-model:2',{0:'다른 트랙'}],
+  ['cache:v4:video-a:en:ko:model:1',{0:'이전 버전'}],
+  ['cache:v5:video-a-other:en:ko:model:1',{0:'다른 영상'}],
+  ['apiKey','test-key'], ['model','test-model']
+]);
+sandbox.GM_listValues = () => [...deletionStore.keys()];
+sandbox.GM_getValue = (key,fallback) => deletionStore.has(key) ? JSON.parse(JSON.stringify(deletionStore.get(key))) : fallback;
+sandbox.GM_setValue = (key,value) => deletionStore.set(key,value);
+sandbox.GM_deleteValue = key => deletionStore.delete(key);
+const afterCueDeletion = sandbox.deleteCueCache('cache:v5:video-a:en:ko:model:1','video-a',1);
+assert.equal(afterCueDeletion[1],undefined);
+assert.equal(afterCueDeletion[0],'첫 자막');
+assert.equal(afterCueDeletion[2],'다음 자막');
+assert.ok(deletionStore.has('cache:v5:video-a:ja:ko:other-model:2'));
+assert.throws(() => sandbox.deleteCueCache('cache:v5:video-a-other:en:ko:model:1','video-a',0),/저장소/);
+sandbox.deleteVideoCache('video-a');
+assert.equal([...deletionStore.keys()].some(k => k.startsWith('cache:') && k.split(':')[2] === 'video-a'),false);
+assert.ok(deletionStore.has('cache:v5:video-a-other:en:ko:model:1'));
+assert.equal(deletionStore.get('apiKey'),'test-key');
+assert.equal(deletionStore.get('model'),'test-model');
 const feedbackSource = source.slice(source.indexOf('  function cueFeedback('),source.indexOf('  function request('));
 vm.runInContext(feedbackSource, sandbox);
 const cue = {id:0,start:0,end:2};
@@ -48,20 +75,36 @@ assert.equal(cues.length,2);
 assert.equal(cues[0].end,2);
 assert.equal(cues[0].text,'Hello world');
 assert.equal(cues[1].id,1);
-const response = rows => ({status:200,responseText:JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(rows)}]}}]})});
+const response = (rows, originals = cues) => ({status:200,responseText:JSON.stringify({candidates:[{content:{parts:[{text:JSON.stringify(rows.map(row => ({sourceText:originals.find(c => c.id === row.id)?.text,...row})))}]}}]})});
 (async () => {
   reply = response([{id:0,text:'안녕하세요'},{id:1,text:'다음'}]);
   assert.equal((await sandbox.translate(cues,[], 'test-key','test-model')).rows.length,2);
   reply = response([{id:0,text:'안녕'},{id:0,text:'중복'}]);
   assert.equal((await sandbox.translate(cues,[],'test-key','test-model')).missing.length,2);
-  const recovered = sandbox.reconcileRows([{id:50},{id:53},{id:60}],[{id:0,text:'유효'},{id:1,text:''},{id:2,text:'중복'},{id:2,text:'중복'},{id:99,text:'범위 밖'}]);
+  const recovered = sandbox.reconcileRows([{id:50,text:'A'},{id:53,text:'B'},{id:60,text:'C'}],[{id:50,sourceText:'A',text:'유효'},{id:53,sourceText:'B',text:''},{id:60,sourceText:'C',text:'중복'},{id:60,sourceText:'C',text:'중복'},{id:99,text:'범위 밖'}]);
   assert.equal(recovered.rows[0].id,50);
   assert.equal(recovered.missing.length,2);
+  // Stable cue IDs and source echoes reject shifted/reindexed outputs before cache writes.
+  const burger = [{id:50,start:108,end:110,text:'this one. The burger quality is kind of'},
+    {id:63,start:132,end:134,text:'little bit. [music] Mayo is goated, but'}];
+  const shifted = sandbox.reconcileRows(burger,[{id:50,sourceText:burger[1].text,text:'마요네즈는 위대하죠.'},
+    {id:63,sourceText:burger[0].text,text:'버거 품질은 좀'}]);
+  assert.equal(shifted.rows.length,0);
+  assert.equal(shifted.issues[50],'원문·자막 ID 불일치');
+  assert.equal(sandbox.reconcileRows(burger,[{id:50,text:'버거 품질은 좀'}]).issues[50],'원문·자막 ID 불일치');
+  assert.equal(sandbox.reconcileRows(burger,[{id:0,sourceText:burger[0].text,text:'버거 품질은 좀'}]).rows.length,0);
+  const aligned = sandbox.reconcileRows(burger,[{id:63,sourceText:burger[1].text,text:'마요네즈는 위대하죠.'},
+    {id:50,sourceText:'this one.  The burger quality is kind of',text:'버거 품질은 좀'}]);
+  assert.equal(aligned.rows[0].id,50);
+  assert.equal(aligned.rows[1].id,63);
+  const burgerTimeline = Array.from({length:70},(_,id) => burger.find(c => c.id === id) || {id,start:id,end:id+1,text:'context'});
+  const timedContext = sandbox.translationContext(metadata,burgerTimeline,burger);
+  assert.equal(timedContext.surroundingDialogue.find(c => c.cueId === 63).startSeconds,132);
   const mixed = [{id:70,text:'está bien'},{id:71,text:'always from the'}];
-  const partial = sandbox.reconcileRows(mixed,[{id:0,text:'괜찮아'},{id:1,text:'always from the'}],'ko');
+  const partial = sandbox.reconcileRows(mixed,[{id:70,sourceText:mixed[0].text,text:'괜찮아'},{id:71,sourceText:mixed[1].text,text:'always from the'}],'ko');
   assert.equal(partial.rows.length,1);
   assert.equal(partial.missing[0].id,71);
-  assert.equal(sandbox.reconcileRows(mixed,[{id:0,text:'괜찮아'},{id:1,text:'항상 그곳에서'}],'ko').missing.length,0);
+  assert.equal(sandbox.reconcileRows(mixed,[{id:70,sourceText:mixed[0].text,text:'괜찮아'},{id:71,sourceText:mixed[1].text,text:'항상 그곳에서'}],'ko').missing.length,0);
   assert.equal(sandbox.validTargetText('I’m one of','ko'),false);
   assert.equal(sandbox.validTargetText('Faker','ko'),true);
   assert.equal(sandbox.validTargetText('2015 ♪','ko'),true);
@@ -70,7 +113,7 @@ const response = rows => ({status:200,responseText:JSON.stringify({candidates:[{
   assert.equal(sandbox.validTargetText('キュートなキューたい','ko'),false);
   assert.match(sandbox.scriptHint('回る世界中！ Pick up you!'),/Han.*Latin/);
   const song = [{id:0,start:0,end:2,text:'回る世界中！'},{id:1,start:2,end:4,text:'Pick up you! I want you!'}];
-  reply = response([{id:0,text:'돌아가는 온 세상!'},{id:1,text:'Pick up you! I want you!'}]);
+  reply = response([{id:0,text:'돌아가는 온 세상!'},{id:1,text:'Pick up you! I want you!'}],song);
   const songResult = await sandbox.translate(song,{sourceLanguage:'ja'},'test-key','test-model','ko');
   assert.equal(songResult.rows.length,1);
   assert.equal(songResult.issues[1],'한국어 대신 외국어 반환');
@@ -78,11 +121,12 @@ const response = rows => ({status:200,responseText:JSON.stringify({candidates:[{
   assert.match(payload.subtitles[1].scriptHint,/Latin/);
   assert.equal(payload.targetLanguage,'한국어');
   assert.match(payload.rule,/English hooks in Japanese songs/);
-  reply = response([{id:0,text:'널 선택해! 널 원해!'}]);
-  const fixedSong = await sandbox.translate([song[1]],{surroundingDialogue:[{original:song[0].text,existingKorean:'돌아가는 온 세상!'}]},'test-key','test-model','ko',[{id:0,reason:songResult.issues[1]}]);
+  reply = response([{id:1,text:'널 선택해! 널 원해!'}],song);
+  const fixedSong = await sandbox.translate([song[1]],{surroundingDialogue:[{original:song[0].text,existingKorean:'돌아가는 온 세상!'}]},'test-key','test-model','ko',[{id:1,reason:songResult.issues[1]}]);
   assert.equal(fixedSong.rows[0].id,1);
   const repairedPayload = JSON.parse(sentBody.contents[0].parts[0].text);
-  assert.equal(repairedPayload.repairs[0].id,0);
+  assert.equal(repairedPayload.repairs[0].id,1);
+  assert.deepEqual(repairedPayload.requiredIds,[1]);
   assert.equal(repairedPayload.context.surroundingDialogue[0].existingKorean,'돌아가는 온 세상!');
   const missingIssue = sandbox.reconcileRows(song,[{id:0,text:'정상'},{id:0,text:'중복'}]);
   assert.equal(missingIssue.issues[0],'자막 ID 중복');
@@ -97,7 +141,7 @@ const response = rows => ({status:200,responseText:JSON.stringify({candidates:[{
   assert.match(sandbox.cueFeedback(song[1],3,'',false,false,'한국어 대신 외국어 반환'),/미해결 구간만 재시도/);
   let serverCalls = 0;
   const delays = [], notifications = [];
-  sandbox.request = async () => ++serverCalls <= 2 ? {status:503} : response([{id:0,text:'복구 완료'}]);
+  sandbox.request = async () => ++serverCalls <= 2 ? {status:503} : response([{id:1,text:'복구 완료'}],song);
   const serverResult = await sandbox.translateWithBackoff([song[1]],{},'test-key','test-model','ko',[],{wait:async ms => delays.push(ms),notify:m => notifications.push(m)});
   assert.equal(serverResult.rows.length,1);
   assert.equal(serverCalls,3);
@@ -160,7 +204,7 @@ const response = rows => ({status:200,responseText:JSON.stringify({candidates:[{
       if (url.startsWith('https://www.youtube.com/')) return {status:200,responseText:JSON.stringify({events:Array.from({length:85},(_,id) => ({tStartMs:id*1000,dDurationMs:1000,segs:[{utf8:id === 1 ? 'Pick up you! I want you!' : '回る世界中！'}]}))})};
       const payload = JSON.parse(JSON.parse(options.data).contents[0].parts[0].text);
       batches.push(payload);
-      return response(payload.subtitles.map(c => ({id:c.id,text:c.startSeconds === 1 && !repairMode ? c.text : `번역 ${c.startSeconds}`})));
+      return response(payload.subtitles.map(c => ({id:c.id,sourceText:c.text,text:c.startSeconds === 1 && !repairMode ? c.text : `번역 ${c.startSeconds}`})));
     }
   };
   pipeline.stop = () => { pipeline.generation++; pipeline.running=false; pipeline.panel.dataset.state='idle'; };
@@ -197,5 +241,5 @@ const response = rows => ({status:200,responseText:JSON.stringify({candidates:[{
   assert.equal(batches[0].subtitles.length,1);
   assert.equal(batches[0].subtitles[0].startSeconds,2);
   assert.equal(pipeline.translations[1],'번역 1');
-  console.log('PASS: mixed-language repair, continue after failure, cache reuse, retry-only, 503 backoff/cancellation, response diagnostics, cue timing');
+  console.log('PASS: scoped cue/video deletion, active/default caption track, stable IDs/source alignment, mixed-language repair, cache reuse, retry-only, 503 backoff/cancellation, timing');
 })().catch(error => { console.error(error); process.exitCode=1; });

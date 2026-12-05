@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube AI 한국어 자막
 // @namespace    local.youtube.ai.ko
-// @version      0.1.24
+// @version      0.1.25
 // @updateURL    https://raw.githubusercontent.com/thgyu1004/youtube-ai-subtitles/main/youtube-ai-subtitles.meta.js
 // @downloadURL  https://raw.githubusercontent.com/thgyu1004/youtube-ai-subtitles/main/youtube-ai-subtitles.user.js
 // @author       J.S.Lee
@@ -105,6 +105,13 @@
     #jslee-ai-subtitles-panel[data-docked=true] .jslee-header{height:32px;padding-right:34px;box-sizing:border-box}
     #jslee-ai-subtitles-panel[data-docked=true] .jslee-toggle{position:absolute;right:2px;top:2px}
     #jslee-ai-subtitles-panel[data-docked=true] #jslee-ai-panel-body:not([hidden]){min-height:64px}
+    #jslee-ai-subtitles-panel[data-screen-menu] #jslee-ai-panel-body:not([hidden]){min-height:88px;gap:8px 10px}
+    #jslee-ai-subtitles-panel[data-screen-menu] button[data-action]{margin-block:2px}
+    #jslee-ai-subtitles-panel[data-screen-menu=below]{min-height:40px;height:40px;padding:2px;overflow:visible}
+    #jslee-ai-subtitles-panel[data-screen-menu=below] .jslee-header>strong{display:none}
+    #jslee-ai-subtitles-panel[data-screen-menu=below] #jslee-ai-panel-body:not([hidden]){
+      position:fixed;right:8px;top:var(--jslee-menu-top);width:var(--jslee-menu-width);box-sizing:border-box;
+      background:#171717;border-radius:12px;padding:10px;box-shadow:0 4px 20px #0008}
     ytd-watch-flexy :is(#player,#player-full-bleed-container,#player-theater-container):has([data-jslee-screen-player]){z-index:30}
     [data-jslee-screen-player]:not(:fullscreen){
       position:fixed!important;inset:auto!important;left:var(--jslee-screen-left)!important;top:var(--jslee-screen-top)!important;
@@ -133,6 +140,7 @@
     setIndicator(panel.dataset.state || 'idle');
   }
   toggleButton.onclick = () => { setCollapsed(!panelBody.hidden); GM_setValue('panelCollapsed',panelBody.hidden); };
+  let screenPin = null;
   setCollapsed(GM_getValue('panelCollapsed',false));
   document.body.append(panel);
   function dockPanel() {
@@ -146,13 +154,30 @@
     panel.style.visibility = '';
     panel.dataset.docked = 'true';
     const available = Math.max(0, edge.left - search.right - 16);
-    const width = panel.dataset.collapsed === 'true' ? 40 : Math.min(640, available);
-    // When no gap remains, keep a compact toggle adjacent to the native buttons.
-    const compact = available < 110;
+    const collapsed = panel.dataset.collapsed === 'true';
+    const rightInset = Math.max(8, innerWidth - edge.left + 8);
+    const viewport = document.documentElement.clientWidth;
+    let width = Math.min(640, available);
+    let below = false;
+    if (screenPin && !collapsed) {
+      const menuLeft = Math.ceil(screenPin.right) + 16;
+      width = Math.min(width, 380, viewport - rightInset - menuLeft);
+      // Keep the toggle beside Create. On smaller headers only the body drops
+      // below the toolbar, where the entire recommendation column is available.
+      below = width < 250;
+      panel.dataset.screenMenu = below ? 'below' : 'beside';
+      panel.style.setProperty('--jslee-menu-width', Math.min(380, viewport - menuLeft - 8) + 'px');
+      panel.style.setProperty('--jslee-menu-top', Math.ceil(bar.bottom + 8) + 'px');
+    } else {
+      delete panel.dataset.screenMenu;
+      panel.style.removeProperty('--jslee-menu-width');
+      panel.style.removeProperty('--jslee-menu-top');
+    }
+    const compact = !screenPin && available < 110;
     panel.dataset.compact = String(compact);
-    panel.style.width = `${compact ? 40 : width}px`;
-    panelBody.hidden = panel.dataset.collapsed === 'true' || compact;
-    panel.style.right = `${Math.max(8, innerWidth - edge.left + 8)}px`;
+    panel.style.width = `${compact || collapsed || below ? 40 : width}px`;
+    panelBody.hidden = collapsed || compact;
+    panel.style.right = `${rightInset}px`;
     panel.style.top = `${bar.top + (bar.height - 40) / 2}px`;
     toggleButton.setAttribute('aria-expanded',String(!panelBody.hidden));
   }
@@ -161,7 +186,7 @@
   setInterval(dockPanel, 500);
   dockPanel();
   let screenEnabled = GM_getValue('pinVideoWithComments', false);
-  let screenPin = null, screenFrame = 0, screenNavigating = false;
+  let screenFrame = 0, screenNavigating = false;
 
   function clearScreenPin() {
     if (!screenPin) return;
@@ -206,7 +231,8 @@
     const height = Math.round(width / ratio);
     if (width < 320 || height < 145) return clearScreenPin();
     const sizeChanged = !screenPin || screenPin.width !== width || screenPin.height !== height;
-    screenPin = {host, slot, comments, width, height};
+    const edgeChanged = screenPin?.right !== right;
+    screenPin = {host, slot, comments, width, height, right};
     const setPixels = (node, name, pixels) => {
       const value = pixels + 'px';
       if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value);
@@ -219,6 +245,7 @@
     if (!host.hasAttribute('data-jslee-screen-player')) host.setAttribute('data-jslee-screen-player', '');
     if (!comments.hasAttribute('data-jslee-screen-comments')) comments.setAttribute('data-jslee-screen-comments', '');
     if (sizeChanged) window.dispatchEvent(new Event('resize'));
+    else if (edgeChanged) dockPanel();
   }
 
   function scheduleScreenPin() {

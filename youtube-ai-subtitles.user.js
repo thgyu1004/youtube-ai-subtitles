@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube AI 한국어 자막
 // @namespace    local.youtube.ai.ko
-// @version      0.1.25
+// @version      0.1.26
 // @updateURL    https://raw.githubusercontent.com/thgyu1004/youtube-ai-subtitles/main/youtube-ai-subtitles.meta.js
 // @downloadURL  https://raw.githubusercontent.com/thgyu1004/youtube-ai-subtitles/main/youtube-ai-subtitles.user.js
 // @author       J.S.Lee
@@ -185,7 +185,6 @@
   document.addEventListener('yt-navigate-finish', dockPanel);
   setInterval(dockPanel, 500);
   dockPanel();
-  let screenEnabled = GM_getValue('pinVideoWithComments', false);
   let screenFrame = 0, screenNavigating = false;
 
   function clearScreenPin() {
@@ -202,7 +201,7 @@
 
   function updateScreenPin() {
     screenFrame = 0;
-    if (!screenEnabled || screenNavigating || location.pathname !== '/watch' || document.fullscreenElement || document.pictureInPictureElement) return clearScreenPin();
+    if (screenNavigating || location.pathname !== '/watch' || document.fullscreenElement || document.pictureInPictureElement) return clearScreenPin();
     const watch = document.querySelector('ytd-watch-flexy:not([hidden])');
     const host = watch?.querySelector('ytd-player:has(#movie_player)');
     const video = host?.querySelector('#movie_player video');
@@ -249,7 +248,7 @@
   }
 
   function scheduleScreenPin() {
-    if (screenEnabled && !screenFrame) screenFrame = requestAnimationFrame(updateScreenPin);
+    if (!screenFrame) screenFrame = requestAnimationFrame(updateScreenPin);
   }
   window.addEventListener('scroll', scheduleScreenPin, {passive:true});
   window.addEventListener('resize', scheduleScreenPin);
@@ -298,13 +297,11 @@
       el('select', {id:'models',style:'display:none;width:100%;margin-top:8px','aria-label':'번역 모델 선택'}),
       el('p', {id:'model-status',role:'status',style:'margin:10px 0 16px;white-space:pre-line;color:#bbb'}, '목록 조회는 번역 요청 없이 진행합니다.\n무료 할당량과 번역 형식 지원은 별도입니다.'),
       el('p', paragraph, '키는 Tampermonkey 저장소에 보관됩니다.\n원어 자막과 영상 정보는 번역을 위해\nGoogle에 전송됩니다.'),
-      el('p', paragraph, el('label', {}, el('input', {type:'checkbox',name:'pinVideo'}), ' 화~면 — 댓글 볼 때 영상 고정')),
       el('div', {style:'display:flex;flex-wrap:wrap;gap:8px;margin-top:18px;padding-top:14px;border-top:1px solid #555'},
         el('button', {value:'save',style:'padding:6px 14px'}, '저장'), el('button', {value:'cancel',style:'padding:6px 14px'}, '취소'),
         el('button', {type:'button',id:'clear',style:'padding:6px 10px;margin-left:auto'}, '모든 영상 번역 삭제'))));
     dialog.querySelector('[name=key]').value = GM_getValue('apiKey', '');
     dialog.querySelector('[name=target]').value = targetLanguage;
-    dialog.querySelector('[name=pinVideo]').checked = screenEnabled;
     dialog.querySelector('[name=model]').value = GM_getValue('model', DEFAULT_MODEL);
     let closed = false;
     const modelSelect = dialog.querySelector('#models');
@@ -331,9 +328,6 @@
     dialog.addEventListener('close', () => {
       closed = true;
       if (dialog.returnValue === 'save') {
-        screenEnabled = dialog.querySelector('[name=pinVideo]').checked;
-        GM_setValue('pinVideoWithComments', screenEnabled);
-        updateScreenPin();
         const key = dialog.querySelector('[name=key]').value.trim();
         const model = normalizeModel(dialog.querySelector('[name=model]').value) || DEFAULT_MODEL;
         const selectedTarget = dialog.querySelector('[name=target]').value;

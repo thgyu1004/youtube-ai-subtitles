@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube AI 한국어 자막
 // @namespace    local.youtube.ai.ko
-// @version      0.1.23
+// @version      0.1.24
 // @updateURL    https://raw.githubusercontent.com/thgyu1004/youtube-ai-subtitles/main/youtube-ai-subtitles.meta.js
 // @downloadURL  https://raw.githubusercontent.com/thgyu1004/youtube-ai-subtitles/main/youtube-ai-subtitles.user.js
 // @author       J.S.Lee
@@ -105,6 +105,16 @@
     #jslee-ai-subtitles-panel[data-docked=true] .jslee-header{height:32px;padding-right:34px;box-sizing:border-box}
     #jslee-ai-subtitles-panel[data-docked=true] .jslee-toggle{position:absolute;right:2px;top:2px}
     #jslee-ai-subtitles-panel[data-docked=true] #jslee-ai-panel-body:not([hidden]){min-height:64px}
+    ytd-watch-flexy :is(#player,#player-full-bleed-container,#player-theater-container):has([data-jslee-screen-player]){z-index:30}
+    [data-jslee-screen-player]:not(:fullscreen){
+      position:fixed!important;inset:auto!important;left:var(--jslee-screen-left)!important;top:var(--jslee-screen-top)!important;
+      width:var(--jslee-screen-width)!important;height:var(--jslee-screen-height)!important;
+      margin:0!important;display:block;z-index:2010;background:#000;border-radius:10px;box-shadow:0 4px 18px #0005}
+    [data-jslee-screen-player] .jslee-subtitle{font-size:clamp(14px,calc(var(--jslee-screen-width) * .038),24px)!important;overflow-wrap:anywhere}
+    [data-jslee-screen-comments]{max-width:var(--jslee-comment-width)!important;box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
+    [data-jslee-screen-comments] :is(ytd-comment-thread-renderer,ytd-comment-view-model,#body,#main,#replies){min-width:0;max-width:100%;box-sizing:border-box}
+    [data-jslee-screen-comments] #content-text{display:block;max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+    [data-jslee-screen-comments] #content-text [dir]{overflow-wrap:anywhere}
     @keyframes jslee-progress{0%,65%,100%{background:#fff;box-shadow:none}25%{background:#65d9ff;box-shadow:0 0 8px #65d9ff99}45%{background:#a48bff;box-shadow:0 0 8px #a48bff99}}
     @keyframes jslee-glow{0%,100%{box-shadow:0 0 3px #ffe47766;opacity:.8}50%{box-shadow:0 0 10px #ffe477cc,0 0 16px #ffc44466;opacity:1}}
     @media(prefers-reduced-motion:reduce){#jslee-ai-subtitles-panel .jslee-bar{animation:none!important}#jslee-ai-subtitles-panel[data-state=running] .jslee-bar{background:#75ddff}}
@@ -150,6 +160,78 @@
   document.addEventListener('yt-navigate-finish', dockPanel);
   setInterval(dockPanel, 500);
   dockPanel();
+  let screenEnabled = GM_getValue('pinVideoWithComments', false);
+  let screenPin = null, screenFrame = 0, screenNavigating = false;
+
+  function clearScreenPin() {
+    if (!screenPin) return;
+    const {host, comments} = screenPin;
+    host.removeAttribute('data-jslee-screen-player');
+    for (const key of ['left','top','width','height']) host.style.removeProperty('--jslee-screen-' + key);
+    comments.removeAttribute('data-jslee-screen-comments');
+    comments.style.removeProperty('--jslee-comment-width');
+    screenPin = null;
+    // Native captions, media surface and seek bar use pixel sizes set by YouTube.
+    window.dispatchEvent(new Event('resize'));
+  }
+
+  function updateScreenPin() {
+    screenFrame = 0;
+    if (!screenEnabled || screenNavigating || location.pathname !== '/watch' || document.fullscreenElement || document.pictureInPictureElement) return clearScreenPin();
+    const watch = document.querySelector('ytd-watch-flexy:not([hidden])');
+    const host = watch?.querySelector('ytd-player:has(#movie_player)');
+    const video = host?.querySelector('#movie_player video');
+    // The fixed host never leaves its DOM parent. The surrounding YouTube layout
+    // owns the original aspect-ratio box, including after a theater-mode change.
+    const slot = host?.closest('#player-container-inner, #player-full-bleed-container, #player-theater-container');
+    const comments = watch?.querySelector('#primary ytd-comments#comments');
+    if (screenPin && (screenPin.host !== host || screenPin.comments !== comments || screenPin.slot !== slot)) clearScreenPin();
+    if (!slot || !video || !comments || watch.hasAttribute('fullscreen') || watch.hasAttribute('miniplayer')) return clearScreenPin();
+    const commentRect = comments.getBoundingClientRect();
+    if (!commentRect.width || !commentRect.height) return clearScreenPin();
+    const bar = document.querySelector('ytd-masthead')?.getBoundingClientRect();
+    const origin = slot.getBoundingClientRect();
+    const barBottom = Math.max(0, bar?.bottom || 0);
+    if (!origin.height || origin.bottom > barBottom) return clearScreenPin();
+    const primary = watch.querySelector('#primary-inner')?.getBoundingClientRect();
+    const secondary = watch.querySelector('#secondary')?.getBoundingClientRect();
+    if (!primary || !secondary?.width || secondary.left < primary.right - 1) return clearScreenPin();
+
+    const gap = 16, top = Math.ceil(barBottom) + gap;
+    const right = Math.floor(Math.min(primary.right, secondary.left - gap, document.documentElement.clientWidth - gap));
+    const left = commentRect.left;
+    const space = right - left;
+    const ratio = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : origin.width / origin.height;
+    const width = Math.floor(Math.min(space * .54, space - 360 - gap, 800, (innerHeight - top - gap) * .65 * ratio));
+    const height = Math.round(width / ratio);
+    if (width < 320 || height < 145) return clearScreenPin();
+    const sizeChanged = !screenPin || screenPin.width !== width || screenPin.height !== height;
+    screenPin = {host, slot, comments, width, height};
+    const setPixels = (node, name, pixels) => {
+      const value = pixels + 'px';
+      if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value);
+    };
+    setPixels(host, '--jslee-screen-left', right - width);
+    setPixels(host, '--jslee-screen-top', top);
+    setPixels(host, '--jslee-screen-width', width);
+    setPixels(host, '--jslee-screen-height', height);
+    setPixels(comments, '--jslee-comment-width', Math.floor(space - width - gap));
+    if (!host.hasAttribute('data-jslee-screen-player')) host.setAttribute('data-jslee-screen-player', '');
+    if (!comments.hasAttribute('data-jslee-screen-comments')) comments.setAttribute('data-jslee-screen-comments', '');
+    if (sizeChanged) window.dispatchEvent(new Event('resize'));
+  }
+
+  function scheduleScreenPin() {
+    if (screenEnabled && !screenFrame) screenFrame = requestAnimationFrame(updateScreenPin);
+  }
+  window.addEventListener('scroll', scheduleScreenPin, {passive:true});
+  window.addEventListener('resize', scheduleScreenPin);
+  document.addEventListener('fullscreenchange', updateScreenPin);
+  document.addEventListener('yt-navigate-start', () => { screenNavigating = true; clearScreenPin(); });
+  document.addEventListener('yt-navigate-finish', () => { screenNavigating = false; scheduleScreenPin(); });
+  // YouTube can lazily mount comments or replace the player without a scroll.
+  setInterval(scheduleScreenPin, 500);
+  scheduleScreenPin();
   const status = message => { panel.querySelector('[role=status]').textContent = message; if (message.startsWith('번역 완료')) setIndicator('complete'); };
   const videoId = () => new URL(location.href).searchParams.get('v');
   const stop = () => { generation++; running = false; setIndicator('idle'); panel.querySelector('[data-action=retry]').disabled = false; activeBatch.clear(); for (const req of pending) req.abort(); pending.clear(); };
@@ -189,11 +271,13 @@
       el('select', {id:'models',style:'display:none;width:100%;margin-top:8px','aria-label':'번역 모델 선택'}),
       el('p', {id:'model-status',role:'status',style:'margin:10px 0 16px;white-space:pre-line;color:#bbb'}, '목록 조회는 번역 요청 없이 진행합니다.\n무료 할당량과 번역 형식 지원은 별도입니다.'),
       el('p', paragraph, '키는 Tampermonkey 저장소에 보관됩니다.\n원어 자막과 영상 정보는 번역을 위해\nGoogle에 전송됩니다.'),
+      el('p', paragraph, el('label', {}, el('input', {type:'checkbox',name:'pinVideo'}), ' 화~면 — 댓글 볼 때 영상 고정')),
       el('div', {style:'display:flex;flex-wrap:wrap;gap:8px;margin-top:18px;padding-top:14px;border-top:1px solid #555'},
         el('button', {value:'save',style:'padding:6px 14px'}, '저장'), el('button', {value:'cancel',style:'padding:6px 14px'}, '취소'),
         el('button', {type:'button',id:'clear',style:'padding:6px 10px;margin-left:auto'}, '모든 영상 번역 삭제'))));
     dialog.querySelector('[name=key]').value = GM_getValue('apiKey', '');
     dialog.querySelector('[name=target]').value = targetLanguage;
+    dialog.querySelector('[name=pinVideo]').checked = screenEnabled;
     dialog.querySelector('[name=model]').value = GM_getValue('model', DEFAULT_MODEL);
     let closed = false;
     const modelSelect = dialog.querySelector('#models');
@@ -220,13 +304,22 @@
     dialog.addEventListener('close', () => {
       closed = true;
       if (dialog.returnValue === 'save') {
-        stop();
-        GM_setValue('apiKey', dialog.querySelector('[name=key]').value.trim());
+        screenEnabled = dialog.querySelector('[name=pinVideo]').checked;
+        GM_setValue('pinVideoWithComments', screenEnabled);
+        updateScreenPin();
+        const key = dialog.querySelector('[name=key]').value.trim();
+        const model = normalizeModel(dialog.querySelector('[name=model]').value) || DEFAULT_MODEL;
         const selectedTarget = dialog.querySelector('[name=target]').value;
+        if (key === GM_getValue('apiKey','') && model === GM_getValue('model',DEFAULT_MODEL) && selectedTarget === targetLanguage) {
+          dialog.remove();
+          return;
+        }
+        stop();
+        GM_setValue('apiKey', key);
         if (selectedTarget !== targetLanguage) { translations = {}; cues = []; currentCacheKey = ''; loadedSourceLabel = ''; unresolved.clear(); panel.querySelector('[data-action=retry]').hidden = true; }
         targetLanguage = selectedTarget;
         GM_setValue('targetLanguage',targetLanguage);
-        GM_setValue('model', normalizeModel(dialog.querySelector('[name=model]').value) || DEFAULT_MODEL);
+        GM_setValue('model', model);
         status('설정을 저장했습니다. 번역 시작을 누르세요.');
       }
       dialog.remove();
@@ -618,6 +711,7 @@
     if (!player) { playbackFeedback.textContent = ''; return; }
     if (!overlay || overlay.parentNode !== player) {
       overlay?.remove(); overlay = document.createElement('div');
+      overlay.className = 'jslee-subtitle';
       overlay.style.cssText = 'position:absolute;left:5%;right:5%;bottom:16%;z-index:60;pointer-events:none;text-align:center;white-space:pre-line;font:600 clamp(16px,2.2vw,28px)/1.45 sans-serif;text-shadow:0 2px 3px black;color:white';
       player.append(overlay);
       overlay.style.transition = 'bottom 180ms ease-out';
